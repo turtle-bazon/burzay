@@ -1,13 +1,21 @@
 (in-package #:balkort.resolve)
 
-;;; A name lookup goes to the system resolver on a worker thread. The answer
-;;; is marshalled back onto the event loop with CL-PNET:TIMER-START, which the
-;;; backend already supports from a foreign thread, so the loop never waits on
-;;; getaddrinfo. Answers are cached for the life of the process: a client that
-;;; needs TTL semantics can wrap this, but a stale answer is a smaller problem
-;;; than blocking every connect on a resolver.
+;;; Hostname resolution for balkort clients.
+;;;
+;;; Resolvers run asynchronously and deliver results on the event loop.
+;;; :SYSTEM uses the OS resolver on a worker thread (default, cached for the
+;;; process lifetime). A function (host on-success on-error) can be passed as a
+;;; custom resolver. :DNS performs async DNS A queries via cl-pnet-dns with
+;;; TTL-based caching when cl-pnet-dns is available and an endpoint is provided.
 
-(defparameter *resolved* (cl-cht:make-cht :test 'equal :size 64 :mode :auto))
+(defparameter *resolved* (cl-cht:make-cht :test 'equal :size 64 :mode :auto)
+  "System-resolver cache: host -> address string (process lifetime).")
+
+(defparameter *dns-cache* (cl-cht:make-cht :test 'equal :size 64 :mode :auto)
+  "DNS cache: (host endpoint-key) -> (address . expiry-universal-time).")
+
+(defparameter *dns-resolver-endpoint* nil
+  "Default dns-endpoint for :DNS resolution, or NIL.")
 
 (defun numeric-address-p (host)
   "True when HOST is already an IPv4 dotted quad or an IPv6 literal."
@@ -42,30 +50,104 @@
 (defun %lookup (host)
   (error "No system resolver binding for ~A on this implementation" host))
 
-(defun resolve-host (host on-success on-error)
-  "Call ON-SUCCESS with HOST's address, on the event loop.
+(defun %dns-cache-key (host endpoint)
+  (list (string-downcase (or host "")) endpoint))
 
-HOST may already be an address, in which case it is returned at once. A name
-is looked up on a worker thread and the callback is queued onto the loop, so
-the caller's connect path stays non-blocking. ON-ERROR is called on the loop
-when the lookup fails."
+(defun %dns-cached (host endpoint)
+  (let ((entry (cl-cht:cht-gethash (%dns-cache-key host endpoint) *dns-cache*)))
+    (when (and entry (> (cdr entry) (get-universal-time)))
+      (car entry))))
+
+(defun %dns-cache-put (host endpoint address ttl)
+  (let ((expiry (+ (get-universal-time) (max 1 (or ttl 60)))))
+    (setf (cl-cht:cht-gethash (%dns-cache-key host endpoint) *dns-cache*)
+          (cons address expiry))
+    address))
+
+(defun resolve-host-dns (host endpoint on-success on-error)
+  "Resolve HOST via DNS A query to ENDPOINT asynchronously.
+Results are cached by TTL. Requires cl-pnet-dns."
   (cond
     ((or (null host) (numeric-address-p host))
      (funcall on-success host))
-    ((cl-cht:cht-gethash host *resolved*)
-     (funcall on-success (cl-cht:cht-gethash host *resolved*)))
+    ((%dns-cached host endpoint)
+     (funcall on-success (%dns-cached host endpoint)))
     (t
-     (bt:make-thread
-      (lambda ()
-        (handler-case
-            (let ((address (%lookup host)))
-              (cl-pnet:timer-start
-               0 0
-               (lambda ()
-                 (setf (cl-cht:cht-gethash host *resolved*) address)
-                 (funcall on-success address))))
-          (error (e)
-            (cl-pnet:timer-start
-             0 0
-             (lambda () (funcall on-error e))))))
-      :name (format nil "resolve ~A" host)))))
+     (unless (find-package :cl-pnet-dns)
+       (return-from resolve-host-dns
+         (funcall on-error (make-condition 'simple-error
+                                           :format-control "cl-pnet-dns not loaded"))))
+     (let* ((make-query (find-symbol "MAKE-DNS-QUERY" :cl-pnet-dns))
+            (encode (find-symbol "ENCODE-DNS-MESSAGE" :cl-pnet-dns))
+            (decode (find-symbol "DECODE-DNS-MESSAGE" :cl-pnet-dns))
+            (query-async (find-symbol "DNS-QUERY-ASYNC" :cl-pnet-dns))
+            (msg-answers (find-symbol "DNS-MESSAGE-ANSWERS" :cl-pnet-dns))
+            (rr-type (find-symbol "DNS-RR-TYPE" :cl-pnet-dns))
+            (rr-ttl (find-symbol "DNS-RR-TTL" :cl-pnet-dns))
+            (rr-rdata (find-symbol "DNS-RR-RDATA" :cl-pnet-dns))
+            (type-a (symbol-value (find-symbol "+DNS-TYPE-A+" :cl-pnet-dns)))
+            (id (random 65536))
+            (msg (funcall make-query host :type type-a :id id))
+            (wire (funcall encode msg)))
+       (funcall query-async endpoint wire
+                :on-answer
+                (lambda (answer-wire)
+                  (handler-case
+                      (let* ((resp (funcall decode answer-wire))
+                             (answers (and resp (funcall msg-answers resp)))
+                             (a (find type-a answers :key rr-type)))
+                        (if (and a (funcall rr-rdata a))
+                            (let ((addr (%address-string (funcall rr-rdata a)))
+                                  (ttl (or (funcall rr-ttl a) 60)))
+                              (%dns-cache-put host endpoint addr ttl)
+                              (funcall on-success addr))
+                            (funcall on-error (make-condition 'simple-error
+                                                              :format-control "no A record for ~A"
+                                                              :format-arguments (list host)))))
+                    (error (e) (funcall on-error e))))
+                :on-error on-error)))))
+
+(defun %normalize-resolver (resolver)
+  "Return (values kind endpoint) for RESOLVER spec."
+  (cond
+    ((or (null resolver) (eq resolver :system)) (values :system nil))
+    ((eq resolver :dns) (values :dns *dns-resolver-endpoint*))
+    ((functionp resolver) (values :function resolver))
+    ((and (consp resolver) (eq (first resolver) :dns))
+     (values :dns (or (getf (rest resolver) :endpoint) *dns-resolver-endpoint*)))
+    (t (values :system nil))))
+
+(defun resolve-host (host on-success on-error &key resolver)
+  "Call ON-SUCCESS with HOST's address, on the event loop.
+
+RESOLVER may be :SYSTEM (default), :DNS (or (:DNS :ENDPOINT ep)), or a function
+(HOST ON-SUCCESS ON-ERROR). HOST may already be an address, in which case it is
+returned at once. Callbacks run on the event loop."
+  (when (or (null host) (numeric-address-p host))
+    (return-from resolve-host (funcall on-success host)))
+  (multiple-value-bind (kind arg) (%normalize-resolver resolver)
+    (case kind
+      (:function (funcall arg host on-success on-error))
+      (:dns
+       (if arg
+           (resolve-host-dns host arg on-success on-error)
+           (funcall on-error (make-condition 'simple-error
+                                             :format-control "no DNS resolver endpoint configured"))))
+      (t
+       (let ((cached (cl-cht:cht-gethash host *resolved*)))
+         (if cached
+             (funcall on-success cached)
+             (bt:make-thread
+              (lambda ()
+                (handler-case
+                    (let ((address (%lookup host)))
+                      (cl-pnet:timer-start
+                       0 0
+                       (lambda ()
+                         (setf (cl-cht:cht-gethash host *resolved*) address)
+                         (funcall on-success address))))
+                  (error (e)
+                    (cl-pnet:timer-start
+                     0 0
+                     (lambda () (funcall on-error e))))))
+              :name (format nil "resolve ~A" host))))))))
