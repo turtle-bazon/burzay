@@ -1,6 +1,6 @@
-# balkort-resolve
+# burzay
 
-  :description "Asynchronous hostname resolution for the balkort clients.
+Asynchronous hostname resolution for balkort, bursyk and other clients.
 
 ## License
 

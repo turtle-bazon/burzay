@@ -1,5 +1,5 @@
-(defsystem "balkort-resolve"
-  :description "Asynchronous hostname resolution for balkort"
+(defsystem "burzay"
+  :description "Asynchronous hostname resolution for balkort, bursyk and other clients"
   :version "0.0.1.0"
   :license "GPL-3.0-or-later"
   :depends-on ("cl-pnet" "bordeaux-threads" "cl-cht")

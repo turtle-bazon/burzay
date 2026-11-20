@@ -1,6 +1,6 @@
-(in-package #:balkort.resolve)
+(in-package #:burzay)
 
-;;; Hostname resolution for balkort clients.
+;;; Asynchronous hostname resolution for balkort, bursyk and other clients.
 ;;;
 ;;; Resolvers run asynchronously and deliver results on the event loop.
 ;;; :SYSTEM uses the OS resolver on a worker thread (default, cached for the

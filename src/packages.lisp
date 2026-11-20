@@ -1,4 +1,4 @@
-(defpackage #:balkort.resolve
+(defpackage #:burzay
   (:use #:cl)
   (:export #:resolve-host
            #:resolve-host-dns
