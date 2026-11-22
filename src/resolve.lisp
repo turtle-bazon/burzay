@@ -12,7 +12,11 @@
   "System-resolver cache: host -> address string (process lifetime).")
 
 (defparameter *dns-cache* (cl-cht:make-cht :test 'equal :size 64 :mode :auto)
-  "DNS cache: (host endpoint-key) -> (address . expiry-universal-time).")
+  "DNS cache: (family host endpoint-key) -> (address . expiry-universal-time).
+
+FAMILY is part of the key because an A answer says nothing about the same
+name's AAAA answer: serving one for the other would hand an IPv4 address to a
+caller that asked for IPv6.")
 
 (defparameter *dns-resolver-endpoint* nil
   "Default dns-endpoint for :DNS resolution, or NIL.")
@@ -49,28 +53,29 @@ caller that needs a matching source address gets one.  Signals when the
 platform has no system resolver binding."
   (cl-pnet-sockets:lookup-host-canonical host :family family))
 
-(defun %dns-cache-key (host endpoint)
-  (list (string-downcase (or host "")) endpoint))
+(defun %dns-cache-key (host endpoint family)
+  (list family (string-downcase (or host "")) endpoint))
 
-(defun %dns-cached (host endpoint)
-  (let ((entry (cl-cht:cht-gethash (%dns-cache-key host endpoint) *dns-cache*)))
+(defun %dns-cached (host endpoint family)
+  (let ((entry (cl-cht:cht-gethash (%dns-cache-key host endpoint family) *dns-cache*)))
     (when (and entry (> (cdr entry) (get-universal-time)))
       (car entry))))
 
-(defun %dns-cache-put (host endpoint address ttl)
+(defun %dns-cache-put (host endpoint family address ttl)
   (let ((expiry (+ (get-universal-time) (max 1 (or ttl 60)))))
-    (setf (cl-cht:cht-gethash (%dns-cache-key host endpoint) *dns-cache*)
+    (setf (cl-cht:cht-gethash (%dns-cache-key host endpoint family) *dns-cache*)
           (cons address expiry))
     address))
 
-(defun resolve-host-dns (host endpoint on-success on-error)
-  "Resolve HOST via DNS A query to ENDPOINT asynchronously.
-Results are cached by TTL. Requires cl-pnet-dns."
+(defun resolve-host-dns (host endpoint on-success on-error &key family)
+  "Resolve HOST via DNS to ENDPOINT asynchronously.
+FAMILY :INET6 asks for an AAAA record; :INET, :ANY and NIL ask for A.
+Results are cached by TTL, separately per family. Requires cl-pnet-dns."
   (cond
     ((or (null host) (numeric-address-p host))
      (funcall on-success host))
-    ((%dns-cached host endpoint)
-     (funcall on-success (%dns-cached host endpoint)))
+    ((%dns-cached host endpoint family)
+     (funcall on-success (%dns-cached host endpoint family)))
     (t
      (unless (find-package :cl-pnet-dns)
        (return-from resolve-host-dns
@@ -84,9 +89,14 @@ Results are cached by TTL. Requires cl-pnet-dns."
             (rr-type (find-symbol "DNS-RR-TYPE" :cl-pnet-dns))
             (rr-ttl (find-symbol "DNS-RR-TTL" :cl-pnet-dns))
             (rr-rdata (find-symbol "DNS-RR-RDATA" :cl-pnet-dns))
-            (type-a (symbol-value (find-symbol "+DNS-TYPE-A+" :cl-pnet-dns)))
+            (aaaa-p (eq family :inet6))
+            (type (symbol-value (find-symbol (if aaaa-p
+                                                 "+DNS-TYPE-AAAA+"
+                                                 "+DNS-TYPE-A+")
+                                             :cl-pnet-dns)))
+            (record-type (if aaaa-p "AAAA" "A"))
             (id (random 65536))
-            (msg (funcall make-query host :type type-a :id id))
+            (msg (funcall make-query host :type type :id id))
             (wire (funcall encode msg)))
        (funcall query-async endpoint wire
                 :on-answer
@@ -94,15 +104,16 @@ Results are cached by TTL. Requires cl-pnet-dns."
                   (handler-case
                       (let* ((resp (funcall decode answer-wire))
                              (answers (and resp (funcall msg-answers resp)))
-                             (a (find type-a answers :key rr-type)))
+                             (a (find type answers :key rr-type)))
                         (if (and a (funcall rr-rdata a))
                             (let ((addr (%address-string (funcall rr-rdata a)))
                                   (ttl (or (funcall rr-ttl a) 60)))
-                              (%dns-cache-put host endpoint addr ttl)
+                              (%dns-cache-put host endpoint family addr ttl)
                               (funcall on-success addr))
                             (funcall on-error (make-condition 'simple-error
-                                                              :format-control "no A record for ~A"
-                                                              :format-arguments (list host)))))
+                                                              :format-control "no ~A record for ~A"
+                                                              :format-arguments
+                                                              (list record-type host)))))
                     (error (e) (funcall on-error e))))
                 :on-error on-error)))))
 
@@ -122,7 +133,8 @@ Results are cached by TTL. Requires cl-pnet-dns."
 RESOLVER may be :SYSTEM (default), :DNS (or (:DNS :ENDPOINT ep)), or a function
 (HOST ON-SUCCESS ON-ERROR). HOST may already be an address, in which case it is
 returned at once. FAMILY, when :INET or :INET6, asks the system resolver for
-that family; a custom resolver sees no family and chooses for itself.
+that family and asks :DNS for the matching A or AAAA record; a custom resolver
+sees no family and chooses for itself.
 Callbacks run on the event loop."
   (when (or (null host) (numeric-address-p host))
     (return-from resolve-host (funcall on-success host)))
@@ -131,7 +143,7 @@ Callbacks run on the event loop."
       (:function (funcall arg host on-success on-error))
       (:dns
        (if arg
-           (resolve-host-dns host arg on-success on-error)
+           (resolve-host-dns host arg on-success on-error :family family)
            (funcall on-error (make-condition 'simple-error
                                              :format-control "no DNS resolver endpoint configured"))))
       (t
@@ -161,13 +173,15 @@ Callbacks run on the event loop."
 ;;; after following a CNAME, not just the address.  CL-PNET-SOCKETS asks the
 ;;; same system resolver for that field; this wrapper keeps it asynchronous.
 
-(defun resolve-host-canonical (host on-success on-error)
+(defun resolve-host-canonical (host on-success on-error &key family)
   "Call ON-SUCCESS with HOST's address and canonical name, on the loop.
 
 ON-SUCCESS receives two arguments: the numeric address and the canonical DNS
-name reported by the system resolver, or NIL when it reported none.  This is
-the resolver CanonicalizePermittedCNAMEs needs; RESOLVE-HOST remains the
-address-only path used by the rest of this system."
+name reported by the system resolver, or NIL when it reported none.  FAMILY,
+when :INET or :INET6, restricts the answer to that address family, so
+CanonicalizeHostname follows the same family as the connection will.
+This is the resolver CanonicalizePermittedCNAMEs needs; RESOLVE-HOST remains
+the address-only path used by the rest of this system."
   (when (or (null host) (numeric-address-p host))
     (return-from resolve-host-canonical
       (funcall on-success host nil)))
@@ -175,11 +189,11 @@ address-only path used by the rest of this system."
    (lambda ()
      (handler-case
          (multiple-value-bind (address canonical)
-             (cl-pnet-sockets:lookup-host-canonical host)
+             (cl-pnet-sockets:lookup-host-canonical host :family family)
            (cl-pnet:timer-start
             0 0
             (lambda ()
-              (setf (cl-cht:cht-gethash host *resolved*) address)
+              (setf (cl-cht:cht-gethash (list family host) *resolved*) address)
               (funcall on-success address canonical))))
        (error (condition)
          (cl-pnet:timer-start
