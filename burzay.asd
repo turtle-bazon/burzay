@@ -2,7 +2,7 @@
   :description "Asynchronous hostname resolution for balkort, bursyk and other clients"
   :version "0.0.1.0"
   :license "GPL-3.0-or-later"
-  :depends-on ("cl-pnet" "bordeaux-threads" "cl-cht")
+  :depends-on ("cl-pnet" "cl-pnet-sockets" "bordeaux-threads" "cl-cht")
   :serial t
   :components ((:module "src"
                 :serial t

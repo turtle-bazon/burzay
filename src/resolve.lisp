@@ -40,15 +40,12 @@
          (format nil "~{~D~^.~}" (coerce address 'list))))
     (t (princ-to-string address))))
 
-#+sbcl
 (defun %lookup (host)
-  (let* ((entry (sb-bsd-sockets:get-host-by-name host))
-         (address (sb-bsd-sockets:host-ent-address entry)))
-    (%address-string address)))
+  "HOST's first address from the system resolver, blocking.
 
-#-sbcl
-(defun %lookup (host)
-  (error "No system resolver binding for ~A on this implementation" host))
+CL-PNET-SOCKETS owns the platform binding; BURZAY only decides when to call
+it.  Signals when the platform has no system resolver binding."
+  (cl-pnet-sockets:lookup-host-canonical host))
 
 (defun %dns-cache-key (host endpoint)
   (list (string-downcase (or host "")) endpoint))
@@ -151,3 +148,36 @@ returned at once. Callbacks run on the event loop."
                      0 0
                      (lambda () (funcall on-error e))))))
               :name (format nil "resolve ~A" host))))))))
+
+
+;;; ---- Canonical names ----
+;;;
+;;; ssh's CanonicalizePermittedCNAMEs needs the name getaddrinfo obtained
+;;; after following a CNAME, not just the address.  CL-PNET-SOCKETS asks the
+;;; same system resolver for that field; this wrapper keeps it asynchronous.
+
+(defun resolve-host-canonical (host on-success on-error)
+  "Call ON-SUCCESS with HOST's address and canonical name, on the loop.
+
+ON-SUCCESS receives two arguments: the numeric address and the canonical DNS
+name reported by the system resolver, or NIL when it reported none.  This is
+the resolver CanonicalizePermittedCNAMEs needs; RESOLVE-HOST remains the
+address-only path used by the rest of this system."
+  (when (or (null host) (numeric-address-p host))
+    (return-from resolve-host-canonical
+      (funcall on-success host nil)))
+  (bt:make-thread
+   (lambda ()
+     (handler-case
+         (multiple-value-bind (address canonical)
+             (cl-pnet-sockets:lookup-host-canonical host)
+           (cl-pnet:timer-start
+            0 0
+            (lambda ()
+              (setf (cl-cht:cht-gethash host *resolved*) address)
+              (funcall on-success address canonical))))
+       (error (condition)
+         (cl-pnet:timer-start
+          0 0
+          (lambda () (funcall on-error condition))))))
+   :name (format nil "resolve canonical ~A" host)))
