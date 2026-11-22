@@ -40,12 +40,14 @@
          (format nil "~{~D~^.~}" (coerce address 'list))))
     (t (princ-to-string address))))
 
-(defun %lookup (host)
+(defun %lookup (host &optional family)
   "HOST's first address from the system resolver, blocking.
 
 CL-PNET-SOCKETS owns the platform binding; BURZAY only decides when to call
-it.  Signals when the platform has no system resolver binding."
-  (cl-pnet-sockets:lookup-host-canonical host))
+it.  FAMILY, when :INET or :INET6, asks for that address family alone, so a
+caller that needs a matching source address gets one.  Signals when the
+platform has no system resolver binding."
+  (cl-pnet-sockets:lookup-host-canonical host :family family))
 
 (defun %dns-cache-key (host endpoint)
   (list (string-downcase (or host "")) endpoint))
@@ -114,12 +116,14 @@ Results are cached by TTL. Requires cl-pnet-dns."
      (values :dns (or (getf (rest resolver) :endpoint) *dns-resolver-endpoint*)))
     (t (values :system nil))))
 
-(defun resolve-host (host on-success on-error &key resolver)
+(defun resolve-host (host on-success on-error &key resolver family)
   "Call ON-SUCCESS with HOST's address, on the event loop.
 
 RESOLVER may be :SYSTEM (default), :DNS (or (:DNS :ENDPOINT ep)), or a function
 (HOST ON-SUCCESS ON-ERROR). HOST may already be an address, in which case it is
-returned at once. Callbacks run on the event loop."
+returned at once. FAMILY, when :INET or :INET6, asks the system resolver for
+that family; a custom resolver sees no family and chooses for itself.
+Callbacks run on the event loop."
   (when (or (null host) (numeric-address-p host))
     (return-from resolve-host (funcall on-success host)))
   (multiple-value-bind (kind arg) (%normalize-resolver resolver)
@@ -131,17 +135,18 @@ returned at once. Callbacks run on the event loop."
            (funcall on-error (make-condition 'simple-error
                                              :format-control "no DNS resolver endpoint configured"))))
       (t
-       (let ((cached (cl-cht:cht-gethash host *resolved*)))
+       (let ((key (list family host))
+             (cached (cl-cht:cht-gethash (list family host) *resolved*)))
          (if cached
              (funcall on-success cached)
              (bt:make-thread
               (lambda ()
                 (handler-case
-                    (let ((address (%lookup host)))
+                    (let ((address (%lookup host family)))
                       (cl-pnet:timer-start
                        0 0
                        (lambda ()
-                         (setf (cl-cht:cht-gethash host *resolved*) address)
+                         (setf (cl-cht:cht-gethash key *resolved*) address)
                          (funcall on-success address))))
                   (error (e)
                     (cl-pnet:timer-start
