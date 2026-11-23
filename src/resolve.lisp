@@ -11,6 +11,13 @@
 (defparameter *resolved* (cl-cht:make-cht :test 'equal :size 64 :mode :auto)
   "System-resolver cache: host -> address string (process lifetime).")
 
+(defparameter *resolved-all* (cl-cht:make-cht :test 'equal :size 64 :mode :auto)
+  "System-resolver cache: (family host) -> list of address strings.
+
+Kept apart from *RESOLVED*, which answers RESOLVE-HOST with one address: a
+caller that wants the fallback order needs every answer, and reshaping the
+older cache would change what the single-address callers see.")
+
 (defparameter *dns-cache* (cl-cht:make-cht :test 'equal :size 64 :mode :auto)
   "DNS cache: (family host endpoint-key) -> (address . expiry-universal-time).
 
@@ -165,6 +172,67 @@ Callbacks run on the event loop."
                      0 0
                      (lambda () (funcall on-error e))))))
               :name (format nil "resolve ~A" host))))))))
+
+
+(defun resolve-host-addresses (host on-success on-error &key resolver family)
+  "Call ON-SUCCESS with every address HOST resolves to, on the event loop.
+
+The argument is a list of numeric address strings in the order the resolver
+returned them, so a caller can try the first and fall back to the next when
+the connection is refused: a dual-stack name has an IPv6 and an IPv4 entry,
+and the peer may listen on only one.  FAMILY restricts the list to :INET or
+:INET6, as RESOLVE-HOST does.
+
+:SYSTEM asks the platform for the whole list; :DNS and a function resolver
+answer with one address (or with whatever list the function hands over), so
+the caller's fallback loop sees the same shape.  A HOST that is already
+numeric is its own single address."
+  (when (or (null host) (numeric-address-p host))
+    (return-from resolve-host-addresses (funcall on-success (list host))))
+  (flet ((as-list (address)
+           (if (listp address) address (list address))))
+    (multiple-value-bind (kind arg) (%normalize-resolver resolver)
+      (case kind
+        (:function
+         (funcall arg host
+                  (lambda (address)
+                    (funcall on-success (as-list address)))
+                  on-error))
+        (:dns
+         (if arg
+             (resolve-host-dns host arg
+                               (lambda (address)
+                                 (funcall on-success (list address)))
+                               on-error :family family)
+             (funcall on-error
+                      (make-condition 'simple-error
+                                      :format-control "no DNS resolver endpoint configured"))))
+        (t
+         (let* ((key (list family host))
+                (cached (cl-cht:cht-gethash key *resolved-all*)))
+           (if cached
+               (funcall on-success cached)
+               (bt:make-thread
+                (lambda ()
+                  (handler-case
+                      (let ((addresses (cl-pnet-sockets:lookup-host-addresses
+                                        host :family family)))
+                        (when (null addresses)
+                          (error 'simple-error
+                                 :format-control "getaddrinfo returned no address for ~A"
+                                 :format-arguments (list host)))
+                        (let ((addresses (coerce addresses 'list)))
+                          (cl-pnet:timer-start
+                           0 0
+                           (lambda ()
+                             (setf (cl-cht:cht-gethash key *resolved-all*)
+                                   addresses)
+                             (funcall on-success addresses)))))
+                    (error (e)
+                      (cl-pnet:timer-start
+                       0 0
+                       (lambda () (funcall on-error e))))))
+                :name (format nil "resolve ~A" host)))))))))
 
 
 ;;; ---- Canonical names ----
