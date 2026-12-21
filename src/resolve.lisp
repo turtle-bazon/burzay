@@ -6,7 +6,7 @@
 ;;; :SYSTEM uses the OS resolver on a worker thread (default, cached for the
 ;;; process lifetime). A function (host on-success on-error) can be passed as a
 ;;; custom resolver. :DNS performs async DNS A queries via cl-pnet-dns with
-;;; TTL-based caching when cl-pnet-dns is available and an endpoint is provided.
+;;; TTL-based caching when an endpoint is provided.
 
 (defparameter *resolved* (cl-cht:make-cht :test 'equal :size 64 :mode :auto)
   "System-resolver cache: host -> address string (process lifetime).")
@@ -77,52 +77,41 @@ platform has no system resolver binding."
 (defun resolve-host-dns (host endpoint on-success on-error &key family)
   "Resolve HOST via DNS to ENDPOINT asynchronously.
 FAMILY :INET6 asks for an AAAA record; :INET, :ANY and NIL ask for A.
-Results are cached by TTL, separately per family. Requires cl-pnet-dns."
+Results are cached by TTL, separately per family."
   (cond
     ((or (null host) (numeric-address-p host))
      (funcall on-success host))
     ((%dns-cached host endpoint family)
      (funcall on-success (%dns-cached host endpoint family)))
     (t
-     (unless (find-package :cl-pnet-dns)
-       (return-from resolve-host-dns
-         (funcall on-error (make-condition 'simple-error
-                                           :format-control "cl-pnet-dns not loaded"))))
-     (let* ((make-query (find-symbol "MAKE-DNS-QUERY" :cl-pnet-dns))
-            (encode (find-symbol "ENCODE-DNS-MESSAGE" :cl-pnet-dns))
-            (decode (find-symbol "DECODE-DNS-MESSAGE" :cl-pnet-dns))
-            (query-async (find-symbol "DNS-QUERY-ASYNC" :cl-pnet-dns))
-            (msg-answers (find-symbol "DNS-MESSAGE-ANSWERS" :cl-pnet-dns))
-            (rr-type (find-symbol "DNS-RR-TYPE" :cl-pnet-dns))
-            (rr-ttl (find-symbol "DNS-RR-TTL" :cl-pnet-dns))
-            (rr-rdata (find-symbol "DNS-RR-RDATA" :cl-pnet-dns))
-            (aaaa-p (eq family :inet6))
-            (type (symbol-value (find-symbol (if aaaa-p
-                                                 "+DNS-TYPE-AAAA+"
-                                                 "+DNS-TYPE-A+")
-                                             :cl-pnet-dns)))
+     (let* ((aaaa-p (eq family :inet6))
+            (type (if aaaa-p
+                      cl-pnet-dns:+dns-type-aaaa+
+                      cl-pnet-dns:+dns-type-a+))
             (record-type (if aaaa-p "AAAA" "A"))
             (id (random 65536))
-            (msg (funcall make-query host :type type :id id))
-            (wire (funcall encode msg)))
-       (funcall query-async endpoint wire
-                :on-answer
-                (lambda (answer-wire)
-                  (handler-case
-                      (let* ((resp (funcall decode answer-wire))
-                             (answers (and resp (funcall msg-answers resp)))
-                             (a (find type answers :key rr-type)))
-                        (if (and a (funcall rr-rdata a))
-                            (let ((addr (%address-string (funcall rr-rdata a)))
-                                  (ttl (or (funcall rr-ttl a) 60)))
-                              (%dns-cache-put host endpoint family addr ttl)
-                              (funcall on-success addr))
-                            (funcall on-error (make-condition 'simple-error
-                                                              :format-control "no ~A record for ~A"
-                                                              :format-arguments
-                                                              (list record-type host)))))
-                    (error (e) (funcall on-error e))))
-                :on-error on-error)))))
+            (msg (cl-pnet-dns:make-dns-query host :type type :id id))
+            (wire (cl-pnet-dns:encode-dns-message msg)))
+       (cl-pnet-dns:dns-query-async
+        endpoint wire
+        :on-answer
+        (lambda (answer-wire)
+          (handler-case
+              (let* ((resp (cl-pnet-dns:decode-dns-message answer-wire))
+                     (answers (and resp (cl-pnet-dns:dns-message-answers resp)))
+                     (a (find type answers :key #'cl-pnet-dns:dns-rr-type)))
+                (if (and a (cl-pnet-dns:dns-rr-rdata a))
+                    (let ((addr (%address-string (cl-pnet-dns:dns-rr-rdata a)))
+                          (ttl (or (cl-pnet-dns:dns-rr-ttl a) 60)))
+                      (%dns-cache-put host endpoint family addr ttl)
+                      (funcall on-success addr))
+                    (funcall on-error
+                             (make-condition 'simple-error
+                                             :format-control "no ~A record for ~A"
+                                             :format-arguments
+                                             (list record-type host)))))
+            (error (e) (funcall on-error e))))
+        :on-error on-error)))))
 
 (defun %normalize-resolver (resolver)
   "Return (values kind endpoint) for RESOLVER spec."
