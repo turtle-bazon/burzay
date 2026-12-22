@@ -30,7 +30,7 @@ jobs:
       - name: Install dependencies and Lisp
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl bzip2 ca-certificates
+          sudo apt-get install -y libev-dev libuv1-dev curl bzip2 ca-certificates
           case "${{ matrix.lisp }}" in
             sbcl)
               curl -fsSL -o "$RUNNER_TEMP/sbcl.tar.bz2" \
@@ -80,7 +80,13 @@ jobs:
           esac
 
       - name: Run tests
-        run: make test LISP="$LISP_BIN"
+        run: |
+          set -eu
+          for backend in puma libev libuv; do
+            echo "::group::PNET_BACKEND=$backend"
+            PNET_BACKEND="$backend" make test LISP="$LISP_BIN"
+            echo "::endgroup::"
+          done
 
   macos:
     name: macOS (${{ matrix.lisp }})
@@ -98,6 +104,7 @@ jobs:
 
       - name: Install Lisp
         run: |
+          brew install libev libuv
           case "${{ matrix.lisp }}" in
             sbcl)
               brew install sbcl
@@ -141,7 +148,13 @@ jobs:
           esac
 
       - name: Run tests
-        run: make test LISP="$LISP_BIN"
+        run: |
+          set -eu
+          for backend in puma libev libuv; do
+            echo "::group::PNET_BACKEND=$backend"
+            PNET_BACKEND="$backend" make test LISP="$LISP_BIN"
+            echo "::endgroup::"
+          done
 
   windows:
     name: Windows (${{ matrix.lisp }})
@@ -152,11 +165,11 @@ jobs:
       matrix:
         include:
           - lisp: sbcl
-            msys_packages: make
+            msys_packages: make mingw-w64-x86_64-libuv
           - lisp: ccl
-            msys_packages: make
+            msys_packages: make mingw-w64-x86_64-libuv
           - lisp: ecl
-            msys_packages: make mingw-w64-x86_64-gcc mingw-w64-x86_64-gmp mingw-w64-x86_64-libffi
+            msys_packages: make mingw-w64-x86_64-libuv mingw-w64-x86_64-gcc mingw-w64-x86_64-gmp mingw-w64-x86_64-libffi
     env:
       PNET_BACKEND: puma
       SSL_BACKEND: lisp
@@ -285,9 +298,13 @@ jobs:
         run: |
           set -eux
           WIN_ROOT="$(cygpath -m "$PWD")"
-          make test LISP="$LISP_BIN" \
-            BURZAY_ROOT="$WIN_ROOT" \
-            BUILD_DIR="$WIN_ROOT/build"
+          for backend in puma libuv; do
+            echo "::group::PNET_BACKEND=$backend"
+            PNET_BACKEND="$backend" make test LISP="$LISP_BIN" \
+              BURZAY_ROOT="$WIN_ROOT" \
+              BUILD_DIR="$WIN_ROOT/build"
+            echo "::endgroup::"
+          done
 
   freebsd:
     name: FreeBSD (${{ matrix.lisp }})
@@ -317,7 +334,7 @@ jobs:
         with:
           copyback: false
           prepare: |
-            pkg install -y ca_root_nss curl gmake ${{ matrix.package }}
+            pkg install -y ca_root_nss curl gmake libev libuv ${{ matrix.package }}
           run: |
             set -eux
             export PATH="/usr/local/bin:$PATH"
@@ -346,4 +363,8 @@ jobs:
                   --eval '(ext:quit 0)'
                 ;;
             esac
-            PNET_BACKEND=puma SSL_BACKEND=lisp gmake test LISP="$LISP_BIN"
+            for backend in puma libev libuv; do
+              echo "::group::PNET_BACKEND=$backend"
+              PNET_BACKEND="$backend" SSL_BACKEND=lisp gmake test LISP="$LISP_BIN"
+              echo "::endgroup::"
+            done

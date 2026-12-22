@@ -124,9 +124,11 @@ make test LISP=ecl
 make test LISP=/path/to/ccl/lx86cl64
 ```
 
-`PNET_BACKEND` defaults to `puma` and `SSL_BACKEND` to `lisp`. Compiled
-files are kept under `build/`. The CI workflow runs the same suite with SBCL,
-CCL and ECL on Linux, macOS, Windows and FreeBSD.
+`PNET_BACKEND` defaults to `puma` and `SSL_BACKEND` to `lisp`. The ASDF cache
+is keyed by both (`build/fasl/<pnet-backend>-<ssl-backend>`), and tests print
+`[pnet-backend] backend=... ssl=...` when they start. The CI workflow runs the
+suite under the puma, libev and libuv backends (puma and libuv on Windows)
+with SBCL, CCL and ECL on Linux, macOS, Windows and FreeBSD.
 
 ## License
 
