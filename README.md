@@ -126,7 +126,7 @@ make test LISP=/path/to/ccl/lx86cl64
 
 `PNET_BACKEND` defaults to `puma` and `SSL_BACKEND` to `lisp`. Compiled
 files are kept under `build/`. The CI workflow runs the same suite with SBCL,
-CCL and ECL on Linux, Windows and FreeBSD.
+CCL and ECL on Linux, macOS, Windows and FreeBSD.
 
 ## License
 

@@ -8,10 +8,10 @@ LISP_HEAP_FLAGS  ?= --dynamic-space-size 4096
 else ifneq (,$(filter ecl ecl.exe,$(LISP_NAME)))
 LISP_BATCH_FLAGS ?= --norc
 LISP_HEAP_FLAGS  ?=
-else ifneq (,$(filter ccl lx86cl lx86cl64 lx86cl64.exe lx86cl.exe wx86cl wx86cl64 wx86cl64.exe wx86cl.exe,$(LISP_NAME)))
-# Kernel binaries carry their image beside themselves; the FreeBSD `ccl`
-# wrapper sets its own image directory.
-ifneq (,$(filter lx86cl lx86cl64 lx86cl64.exe lx86cl.exe wx86cl wx86cl64 wx86cl64.exe wx86cl.exe,$(LISP_NAME)))
+else ifneq (,$(filter ccl lx86cl lx86cl64 lx86cl64.exe lx86cl.exe wx86cl wx86cl64 wx86cl64.exe wx86cl.exe darm64cl,$(LISP_NAME)))
+# Kernel binaries carry their image beside themselves; the FreeBSD/Homebrew
+# `ccl` wrapper sets its own image directory.
+ifneq (,$(filter lx86cl lx86cl64 lx86cl64.exe lx86cl.exe wx86cl wx86cl64 wx86cl64.exe wx86cl.exe darm64cl,$(LISP_NAME)))
 CCL_DEFAULT_DIRECTORY ?= $(dir $(abspath $(LISP)))
 export CCL_DEFAULT_DIRECTORY
 endif
