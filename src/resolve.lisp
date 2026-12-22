@@ -1,15 +1,15 @@
 (in-package #:burzay)
 
-;;; Asynchronous hostname resolution for balkort, bursyk and other clients.
+;;; Asynchronous hostname resolution over cl-pnet.
 ;;;
 ;;; Resolvers run asynchronously and deliver results on the event loop.
 ;;; :SYSTEM uses the OS resolver on a worker thread (default, cached for the
 ;;; process lifetime). A function (host on-success on-error) can be passed as a
-;;; custom resolver. :DNS performs async DNS A queries via cl-pnet-dns with
-;;; TTL-based caching when an endpoint is provided.
+;;; custom resolver. :DNS performs async DNS A/AAAA queries via cl-pnet-dns
+;;; with TTL-based caching when an endpoint is provided.
 
 (defparameter *resolved* (cl-cht:make-cht :test 'equal :size 64 :mode :auto)
-  "System-resolver cache: host -> address string (process lifetime).")
+  "System-resolver cache: (family host) -> address string (process lifetime).")
 
 (defparameter *resolved-all* (cl-cht:make-cht :test 'equal :size 64 :mode :auto)
   "System-resolver cache: (family host) -> list of address strings.
