@@ -71,6 +71,19 @@ With `:resolver :dns`, `burzay` uses the endpoint in
  :family :inet6)
 ```
 
+`:protocol` selects the transport for this query, not whether the server
+supports the protocol: both `:udp` and `:tcp` use port 53. DNS servers commonly
+listen on both UDP and TCP, and either endpoint can be used:
+
+```lisp
+(cl-pnet-dns:make-dns-endpoint
+ :protocol :tcp :host "9.9.9.9" :port 53 :timeout 5)
+```
+
+UDP is the usual first choice; use a `:protocol :tcp` endpoint when TCP is
+required, such as after a truncated UDP response (the UDP transport does not
+automatically retry over TCP).
+
 To use an endpoint for one call without changing the default, pass
 `(:dns :endpoint endpoint)` as `:resolver`:
 
