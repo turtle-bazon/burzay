@@ -114,6 +114,20 @@ To use an endpoint for one call without changing the default, pass
 The same `:resolver` and `:family` arguments work with
 `resolve-host-addresses`.
 
+## Tests
+
+The FiveAM suite is run through Quicklisp:
+
+```sh
+make test LISP=sbcl
+make test LISP=ecl
+make test LISP=/path/to/ccl/lx86cl64
+```
+
+`PNET_BACKEND` defaults to `puma` and `SSL_BACKEND` to `lisp`. Compiled
+files are kept under `build/`. The CI workflow runs the same suite with SBCL,
+CCL and ECL on Linux, Windows and FreeBSD.
+
 ## License
 
 GPL-3.0-or-later. See `LICENSE`.
