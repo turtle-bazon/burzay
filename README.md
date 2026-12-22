@@ -54,12 +54,13 @@ resolved address and `ON-ERROR` receives a condition.
 ### DNS resolver
 
 With `:resolver :dns`, `burzay` uses the endpoint in
-`*dns-resolver-endpoint*`. Create that endpoint with `cl-pnet-dns`:
+`*dns-resolver-endpoint*`. Create that endpoint from the resolver's IP
+address with `cl-pnet-dns`; the default is plain DNS on port 53:
 
 ```lisp
 (setf burzay:*dns-resolver-endpoint*
       (cl-pnet-dns:make-dns-endpoint
-       :protocol :udp :host "9.9.9.9" :port 53 :timeout 5))
+       :host "9.9.9.9" :timeout 5))
 
 (burzay:resolve-host
  "example.org"
@@ -71,25 +72,19 @@ With `:resolver :dns`, `burzay` uses the endpoint in
  :family :inet6)
 ```
 
-`:protocol` selects the transport for this query, not whether the server
-supports the protocol: both `:udp` and `:tcp` use port 53. DNS servers commonly
-listen on both UDP and TCP, and either endpoint can be used:
-
-```lisp
-(cl-pnet-dns:make-dns-endpoint
- :protocol :tcp :host "9.9.9.9" :port 53 :timeout 5)
-```
-
-UDP is the usual first choice; use a `:protocol :tcp` endpoint when TCP is
-required, such as after a truncated UDP response (the UDP transport does not
-automatically retry over TCP).
+Plain DNS conforms to RFC 1035, RFC 1123 and RFC 7766: the endpoint uses UDP
+first and automatically retries over TCP when the response has the TC
+(truncated) bit set. Both transports use the standard port 53. Pass
+`:protocol :tcp` only when TCP must be forced; `:protocol :dot`,
+`:protocol :doq` and `:protocol :doh` select encrypted DNS on their standard
+ports.
 
 To use an endpoint for one call without changing the default, pass
 `(:dns :endpoint endpoint)` as `:resolver`:
 
 ```lisp
 (let ((endpoint (cl-pnet-dns:make-dns-endpoint
-                 :protocol :udp :host "9.9.9.9" :port 53)))
+                 :host "9.9.9.9" :timeout 5)))
   (burzay:resolve-host
    "example.org"
    (lambda (address)
