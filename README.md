@@ -34,18 +34,77 @@ family. Numeric addresses are returned immediately without resolving them.
 
 ## Example
 
+Call `resolve-host` with the resolver to use. `ON-SUCCESS` receives the
+resolved address and `ON-ERROR` receives a condition.
+
+### System resolver
+
+`:resolver :system` is the default:
+
 ```lisp
 (burzay:resolve-host
  "example.org"
  (lambda (address)
    (format t "Resolved to ~A~%" address))
  (lambda (condition)
-   (format *error-output* "Resolution failed: ~A~%" condition)))
+   (format *error-output* "Resolution failed: ~A~%" condition))
+ :resolver :system)
 ```
 
-Use `:resolver :dns` with `*dns-resolver-endpoint*` set, or
-`:resolver (list :dns :endpoint endpoint)`, to resolve through DNS instead of
-the system resolver.
+### DNS resolver
+
+With `:resolver :dns`, `burzay` uses the endpoint in
+`*dns-resolver-endpoint*`. Create that endpoint with `cl-pnet-dns`:
+
+```lisp
+(setf burzay:*dns-resolver-endpoint*
+      (cl-pnet-dns:make-dns-endpoint
+       :protocol :udp :host "9.9.9.9" :port 53 :timeout 5))
+
+(burzay:resolve-host
+ "example.org"
+ (lambda (address)
+   (format t "Resolved to ~A~%" address))
+ (lambda (condition)
+   (format *error-output* "DNS resolution failed: ~A~%" condition))
+ :resolver :dns
+ :family :inet6)
+```
+
+To use an endpoint for one call without changing the default, pass
+`(:dns :endpoint endpoint)` as `:resolver`:
+
+```lisp
+(let ((endpoint (cl-pnet-dns:make-dns-endpoint
+                 :protocol :udp :host "9.9.9.9" :port 53)))
+  (burzay:resolve-host
+   "example.org"
+   (lambda (address)
+     (format t "Resolved to ~A~%" address))
+   (lambda (condition)
+     (format *error-output* "DNS resolution failed: ~A~%" condition))
+   :resolver (list :dns :endpoint endpoint)))
+```
+
+### Custom resolver
+
+`:resolver` may also be a function receiving
+`(host on-success on-error)`:
+
+```lisp
+(burzay:resolve-host
+ "example.org"
+ (lambda (address)
+   (format t "Resolved to ~A~%" address))
+ (lambda (condition)
+   (format *error-output* "Resolution failed: ~A~%" condition))
+ :resolver (lambda (host on-success on-error)
+             (declare (ignore host on-error))
+             (funcall on-success "203.0.113.10")))
+```
+
+The same `:resolver` and `:family` arguments work with
+`resolve-host-addresses`.
 
 ## License
 
